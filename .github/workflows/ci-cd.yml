@@ -1,0 +1,129 @@
+# =============================================================================
+# CI/CD PIPELINE
+#
+# WHAT GITHUB ACTIONS IS, IN ONE LINE: GitHub's built-in automation runner --
+# every push (matching the trigger below) spins up a fresh, ephemeral VM
+# ("runner"), checks out the repo, and executes the steps defined here in
+# order. Nothing about this depends on Jenkins/CircleCI/anything else being
+# set up separately; the workflow file IS the whole CI/CD config, versioned
+# alongside the code itself.
+#
+# WHY THIS SEQUENCE (test -> build -> containerize -> push -> deploy) AND NOT
+# ANY OTHER ORDER: the pipeline is sequential -- if any step fails, every
+# later step is skipped. Putting `mvn test` first makes it structurally
+# impossible for a failing test to reach a built Docker image, let alone
+# production. Testing after deploy (or not at all) is the anti-pattern this
+# ordering explicitly prevents.
+# =============================================================================
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    # PRs run test+build only (no push/deploy) -- see the `if` guards on the
+    # later steps. This gives every PR a "does this even compile and pass
+    # tests" signal before merge, without a PR from a fork ever being able to
+    # trigger a deploy using this repo's secrets.
+
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          # Caches the local Maven repo (~/.m2) between runs, keyed off pom.xml's
+          # checksum -- avoids re-downloading the entire dependency tree on every
+          # single push, the same caching instinct as the Dockerfile's layer order.
+          cache: 'maven'
+
+      - name: Run tests
+        run: mvn test
+        # If this step fails, GitHub Actions stops the job here automatically --
+        # every step below (build jar, build image, push, deploy) is skipped.
+        # This is the actual mechanism behind "a broken build can't reach
+        # production through this pipeline", not just a policy on paper.
+
+      - name: Build jar
+        run: mvn clean package -DskipTests
+        # Tests already ran as their own explicit, visible step above -- skipping
+        # them here just avoids running the identical suite twice in one workflow.
+
+      # ---- Everything below only runs on an actual push to main, never on a
+      # ---- PR (PRs stop after the build step above) ----
+
+      - name: Build Docker image
+        if: github.event_name == 'push'
+        run: |
+          docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:${{ github.sha }} \
+                       -t ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:latest .
+        # Tagged with BOTH the commit SHA and `latest`. SHA-tagging is what
+        # actually matters operationally: it gives every built image a unique,
+        # traceable identity tied to the exact commit that produced it, so a
+        # rollback is just "redeploy the image tagged with commit X" -- precise,
+        # not a guess about which previous `latest` was the good one. `latest`
+        # is kept only as a convenience pointer to "most recent main build",
+        # never used for anything that needs to be reproducible or rolled back.
+
+      - name: Log in to Docker Hub
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        # Credentials come from GitHub Actions Secrets (Settings -> Secrets and
+        # variables -> Actions), never hardcoded in this file. Secrets are
+        # encrypted at rest, masked in logs, and inaccessible to workflows
+        # triggered from forked-repo pull requests -- this is what stops a
+        # malicious PR from exfiltrating these values.
+
+      - name: Push Docker image
+        if: github.event_name == 'push'
+        run: |
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:${{ github.sha }}
+          docker push ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:latest
+
+      - name: Configure SSH access to EC2
+        if: github.event_name == 'push'
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          # The EC2 instance's private key, stored as a GitHub Actions secret.
+          # This action loads it into an ssh-agent for the rest of the job,
+          # so the plain `ssh` call in the next step can authenticate without
+          # ever writing the key to disk in the runner's workspace.
+          ssh-private-key: ${{ secrets.EC2_SSH_PRIVATE_KEY }}
+
+      - name: Deploy to EC2
+        if: github.event_name == 'push'
+        run: |
+          # SSH in and: pull the newly-pushed image -> stop/remove the old
+          # container -> run the new one. `|| true` on stop/rm means "don't
+          # fail the deploy if there was no existing container to stop" (e.g.
+          # the very first deploy to a fresh instance).
+          #
+          # HONEST LIMITATION, worth stating proactively in the interview:
+          # this is a brief-downtime deploy, not zero-downtime -- the old
+          # container is stopped before the new one starts serving traffic.
+          # A blue-green swap (start new, verify healthy, THEN stop old) or
+          # moving this whole step onto the Kubernetes manifests in k8s/,
+          # where a RollingUpdate is handled natively, removes that gap.
+          # There's also no separate staging environment here -- every push
+          # to main deploys straight to what's effectively production, with
+          # no automated approval gate in between.
+          ssh -o StrictHostKeyChecking=no ${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }} \
+            "docker pull ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:${{ github.sha }} && \
+             docker stop ai-summarizer || true && \
+             docker rm ai-summarizer || true && \
+             docker run -d --name ai-summarizer -p 8080:8080 \
+               -e GROQ_API_KEY=${{ secrets.GROQ_API_KEY }} \
+               -e REDIS_HOST=${{ secrets.REDIS_HOST }} \
+               --restart unless-stopped \
+               ${{ secrets.DOCKERHUB_USERNAME }}/ai-summarizer:${{ github.sha }}"

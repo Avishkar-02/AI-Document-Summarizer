@@ -1,0 +1,12 @@
+target/
+.git/
+.github/
+k8s/
+*.md
+.gitignore
+.dockerignore
+.idea/
+*.iml
+.mvn/
+Dockerfile
+docker-compose.yml

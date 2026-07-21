@@ -1,0 +1,45 @@
+# Local development / demo stack: the summarizer app + Redis, wired together on
+# a private Docker network. This is NOT the production deployment topology --
+# production is a single EC2 instance running the app container with a
+# separately-managed Redis (see README "Deployment" section) -- this file exists
+# purely so the whole thing can be brought up with one command on a laptop.
+version: "3.8"
+
+services:
+
+  redis:
+    image: redis:7-alpine
+    container_name: summarizer-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: summarizer-app
+    ports:
+      - "8080:8080"
+    environment:
+      # Activates application-docker.properties, which points Redis at the
+      # "redis" service name instead of localhost -- containers on the same
+      # compose network resolve each other by service name via Docker's
+      # built-in DNS.
+      SPRING_PROFILES_ACTIVE: docker
+      # Pulled from the shell's environment (export GROQ_API_KEY=... before
+      # running docker compose up, or a local .env file) -- never hardcoded
+      # here or committed to source control.
+      GROQ_API_KEY: ${GROQ_API_KEY}
+    depends_on:
+      redis:
+        # Waits for Redis's healthcheck to pass, not just for the container to
+        # start -- "started" and "actually accepting connections" are different
+        # things, and the app would otherwise race Redis's startup.
+        condition: service_healthy
+    restart: unless-stopped

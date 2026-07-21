@@ -1,0 +1,26 @@
+# The actual "auto-scaling" piece that `replicas: 2` alone does NOT provide --
+# a fixed replica count only gives you a static amount of parallelism, not
+# scaling that responds to real load. This HPA grows/shrinks the Deployment's
+# replica count automatically based on observed CPU utilization.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ai-summarizer-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ai-summarizer
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          # Scale out once average pod CPU crosses 70% of its requested
+          # value (250m from deployment.yaml) -- leaves headroom to absorb a
+          # burst of concurrent summarization requests before pods start
+          # queuing/timing out, without scaling on every minor blip.
+          averageUtilization: 70

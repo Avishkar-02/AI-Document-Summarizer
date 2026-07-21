@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-parent</artifactId>
+        <!-- 3.3.x is the last line fully validated against Spring AI 1.0.0 GA at the time this was written -->
+        <version>3.3.4</version>
+        <relativePath/>
+    </parent>
+
+    <groupId>com.avs</groupId>
+    <artifactId>ai-document-summarizer</artifactId>
+    <version>1.0.0</version>
+    <name>ai-document-summarizer</name>
+    <description>Spring AI + Groq (Llama 3) powered document summarization REST API with Redis caching</description>
+
+    <properties>
+        <java.version>21</java.version>
+        <!-- Spring AI is versioned independently of Spring Boot; pin it via the BOM below -->
+        <spring-ai.version>1.0.0</spring-ai.version>
+    </properties>
+
+    <!--
+        WHY A BOM (Bill of Materials) IMPORT:
+        Spring AI ships many modules (openai, ollama, vectorstore-*, etc.) that all need to move
+        together on the same version. Importing the BOM here means every spring-ai-* dependency
+        below can omit its own <version> tag and simply inherit a consistent, tested version set.
+        This is the same pattern as spring-boot-dependencies itself.
+    -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.ai</groupId>
+                <artifactId>spring-ai-bom</artifactId>
+                <version>${spring-ai.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+
+        <!-- Core REST layer: @RestController, embedded Tomcat, Jackson for JSON -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!--
+            SPRING AI + OPENAI STARTER (used to talk to Groq, not OpenAI):
+            Groq exposes an OpenAI-API-compatible endpoint at https://api.groq.com/openai/v1.
+            Rather than writing a bespoke Groq client, we reuse Spring AI's OpenAI integration
+            and simply repoint base-url + api-key at Groq (see application.properties).
+            This is exactly the "why Spring AI over a hand-rolled WebClient call" answer:
+            provider becomes a config value, not a line of application code.
+        -->
+        <dependency>
+            <groupId>org.springframework.ai</groupId>
+            <artifactId>spring-ai-openai-spring-boot-starter</artifactId>
+        </dependency>
+
+        <!-- Redis client (Lettuce, the default) + Spring Data Redis abstractions (StringRedisTemplate etc.) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
+
+        <!--
+            RESILIENCE4J: circuit breaker + retry around the outbound Groq call.
+            An LLM API is just another third-party dependency that can be slow, rate-limited,
+            or down - the same reliability instincts from a banking/payments integration apply
+            here. This is explicitly called out as a "next step" in naive implementations;
+            this project implements it for real instead of leaving it as a talking point.
+        -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-spring-boot3</artifactId>
+            <version>2.2.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+            <!-- Resilience4j's annotation-driven mode (@Retry, @CircuitBreaker) needs Spring AOP proxies -->
+        </dependency>
+
+        <!-- Bean Validation (@NotBlank, @Size) on request DTOs -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+
+        <!-- Exposes /actuator/health used by Docker HEALTHCHECK, k8s probes, and load balancers -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <!--
+            PDF TEXT EXTRACTION:
+            Spring AI / the LLM only ever sees text. PDFBox pulls raw text out of an uploaded
+            PDF *before* anything touches the model - this is a pure preprocessing step,
+            not part of the AI integration itself.
+        -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>3.0.3</version>
+        </dependency>
+
+        <!-- Test scope -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
+        <!--
+            spring-ai-spring-boot-testcontext / test utilities are not required here; we mock
+            ChatClient directly with Mockito rather than hitting the real Groq API in unit tests
+            - unit tests must never depend on network calls to a paid, rate-limited external API.
+        -->
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>

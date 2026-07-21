@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ai-summarizer-config
+data:
+  # Non-sensitive config only -- anything here is readable by anyone with
+  # read access to the namespace, unlike Secret objects. In a real EKS
+  # cluster REDIS_HOST would typically point at a managed ElastiCache
+  # endpoint rather than an in-cluster Redis pod.
+  REDIS_HOST: "redis-service"
+  REDIS_PORT: "6379"
+  SPRING_PROFILES_ACTIVE: "kubernetes"

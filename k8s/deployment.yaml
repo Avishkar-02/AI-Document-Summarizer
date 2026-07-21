@@ -1,0 +1,91 @@
+# NOT CURRENTLY DEPLOYED TO A LIVE CLUSTER -- the live deployment is the
+# Docker container on a single EC2 instance (see .github/workflows/ci-cd.yml).
+# These manifests exist to demonstrate the natural next step for this service
+# if it needed real auto-scaling and orchestrated rolling deployments, and are
+# a legitimate, honest talking point: "written but not yet applied to a
+# cluster" -- don't overclaim this as a live deployment in the interview.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-summarizer
+  labels:
+    app: ai-summarizer
+spec:
+  # Two replicas behind the Service below: if one pod is mid-request (an LLM
+  # call can take a few seconds), the other can still accept new traffic.
+  # This is a fixed number, not real auto-scaling -- see hpa.yaml for that.
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ai-summarizer
+  strategy:
+    # RollingUpdate (the default) replaces pods gradually rather than killing
+    # all old pods before any new ones are ready -- this is the zero-downtime
+    # deployment story that the current EC2/SSH-script deploy in the CI
+    # pipeline does NOT have (it briefly stops the old container first).
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app: ai-summarizer
+    spec:
+      containers:
+        - name: ai-summarizer
+          # Replace with the actual registry path, e.g. docker.io/avishkar02/ai-summarizer:<tag>
+          # Tagged with a specific commit SHA in real usage, never `:latest` -- see the
+          # CI/CD pipeline for why (traceability + unambiguous rollback).
+          image: <your-registry>/ai-summarizer:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            # Non-secret config (Redis host/port, log level etc.)
+            - configMapRef:
+                name: ai-summarizer-config
+            # GROQ_API_KEY and anything else sensitive -- kept in a separate
+            # Secret object specifically so RBAC can restrict who can read it
+            # independently of who can read the ConfigMap.
+            - secretRef:
+                name: ai-summarizer-secrets
+
+          # READINESS: "can this pod currently accept traffic?" If this fails,
+          # Kubernetes pulls the pod OUT of the Service's load-balancing
+          # rotation without killing it -- traffic simply stops routing here
+          # until it passes again.
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            failureThreshold: 3
+
+          # LIVENESS: "is this pod's own process healthy, or should it be
+          # restarted?" Deliberately the SAME endpoint here for simplicity,
+          # but conceptually this should reflect the app's OWN process health,
+          # not blindly follow a downstream dependency (Groq) being down --
+          # restarting a healthy pod doesn't fix a Groq outage, it just causes
+          # unnecessary restart churn. A more precise setup would give
+          # liveness a lightweight endpoint that never checks Groq at all.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            failureThreshold: 3
+
+          resources:
+            # Requests: what the scheduler guarantees this pod when placing it
+            # on a node. Limits: the hard ceiling before Kubernetes throttles
+            # (CPU) or OOM-kills (memory) the container. Set explicitly rather
+            # than left unbounded -- an unbounded pod can starve its
+            # neighbors on a shared node.
+            requests:
+              cpu: "250m"
+              memory: "384Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"

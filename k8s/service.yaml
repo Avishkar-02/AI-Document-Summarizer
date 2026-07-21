@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-summarizer-service
+spec:
+  # Selects pods by the "app: ai-summarizer" label set in deployment.yaml --
+  # this is the mechanism that lets the Service load-balance across however
+  # many replicas the Deployment (or HPA) is currently running, without the
+  # Service needing to know pod IPs directly; Kubernetes keeps that mapping
+  # up to date automatically as pods come and go.
+  selector:
+    app: ai-summarizer
+  ports:
+    - port: 80
+      targetPort: 8080
+  # LoadBalancer provisions an external, cloud-provider load balancer (an ELB
+  # on AWS/EKS) with its own public IP/DNS. The pragmatic alternative,
+  # ClusterIP + a separate Ingress controller, is usually preferred in a real
+  # multi-service cluster (cheaper, one shared LB for many services, TLS
+  # termination in one place) -- LoadBalancer is the simpler choice to
+  # describe/reason about for a single-service demo like this one.
+  type: LoadBalancer
